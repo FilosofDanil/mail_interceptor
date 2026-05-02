@@ -9,107 +9,96 @@
 │   ┌──────────┐    ┌──────────────┐    ┌─────────────────┐  │
 │   │   n8n    │───►│   Go API     │───►│     Redis       │  │
 │   │          │◄───│  :8080       │◄───│                 │  │
-│   └──────────┘    └──────┬───────┘    └─────────────────┘  │
-│         │                │                                  │
-└─────────┼────────────────┼──────────────────────────────────┘
-          │                │
-          ▼                ▼
-    ┌──────────┐    ┌──────────────┐
-    │ Telegram │    │  Claude API  │
-    │   Bot    │    │  (scoring)   │
-    └──────────┘    └──────────────┘
+│   └──────────┘    └──────────────┘    └─────────────────┘  │
+│         │                                                   │
+└─────────┼───────────────────────────────────────────────────┘
           │
-          ▼
-    ┌──────────┐
-    │   You    │
-    └──────────┘
+    ┌─────┴──────┐
+    ▼            ▼
+┌────────┐  ┌────────┐
+│ Gmail  │  │  Tele- │
+│        │  │  gram  │
+└────────┘  └────────┘
+                │
+                ▼
+              You
 ```
 
 ---
 
 ## Data Flow
 
-### 1. Job Ingestion Flow
+### 1. Email Ingestion Flow
 
 ```
-Cron (every hour)
-    │
-    ▼
-n8n fetches job boards
-(Indeed RSS, Adzuna API, RemoteOK, etc.)
-    │
-    ▼
-n8n POST /jobs  ──►  Go API
-                         │
-                         ├─ Check Redis Set jobs:seen (dedup)
-                         │   └─ Already seen? → discard
-                         │
-                         ├─ Generate UUID
-                         ├─ Store HMSET job:{id}
-                         ├─ Add to Set jobs:seen
-                         └─ Push to List jobs:queue
+New email arrives in Gmail
+        │
+        ▼
+n8n Gmail Trigger node fires
+        │
+        ▼
+n8n POST /emails → Go API
+        │
+        ├─ Generate UUID
+        ├─ HSET email:{id} (from, subject, body, thread_id, status)
+        ├─ SADD emails:unread {id}
+        └─ Trigger n8n notify webhook
 ```
 
-### 2. AI Scoring Flow
+### 2. Telegram Notification Flow
 
 ```
-jobs:queue (Redis List)
-    │
-    ▼
-Go API scoring worker (polls queue)
-    │
-    ▼
-POST https://api.anthropic.com/v1/messages
-    │
-    ▼
-Receive score (1–10) + reasons + red flags
-    │
-    ▼
-Update HSET job:{id} score, match_reasons, red_flags
-Add to ZSet jobs:all with score as rank
-    │
-    └─ score >= 7?
-           │ YES
-           ▼
-       Go API → n8n webhook → Telegram message to you
-```
-
-### 3. Telegram Notification Flow
-
-```
-Go API triggers n8n webhook
-    │
-    ▼
+Go API triggers n8n notify webhook
+        │
+        ▼
 n8n sends Telegram message:
 ┌─────────────────────────────────┐
-│ 🏢 Company Name                 │
-│ 💼 Senior Go Engineer           │
-│ 📍 Berlin / Remote              │
-│ ⭐ Score: 8/10                  │
-│ ✅ Go, remote, good salary      │
-│ ⚠️  Requires 8yr experience     │
+│ 📧 From: sender@example.com     │
+│ 📌 Subject: Meeting Tomorrow    │
 │                                 │
-│ [✅ Interested] [❌ Skip]       │
-│ [📩 Apply]                      │
+│ Hey, are you available for...   │
+│                                 │
+│ [📩 Reply]  [✅ Archive]        │
 └─────────────────────────────────┘
 ```
 
-### 4. Reply / Status Update Flow
+### 3. Reply Flow
 
 ```
-You tap a button in Telegram
-    │
-    ▼
-Telegram sends callback to n8n
-    │
-    ▼
-n8n PATCH /jobs/{id}
-    │
-    ▼
+You type a reply in Telegram and tap Send
+        │
+        ▼
+Telegram sends message + callback to n8n
+        │
+        ▼
+n8n extracts email_id + reply text
+        │
+        ├─ PATCH /emails/{id}  → Go API updates status to "replied"
+        │
+        └─ Gmail node sends reply
+           (to: original sender, thread: original thread_id)
+        │
+        ▼
+n8n sends Telegram confirmation
+"✅ Reply sent to sender@example.com"
+```
+
+### 4. Archive Flow
+
+```
+You tap ✅ Archive
+        │
+        ▼
+Telegram callback → n8n
+        │
+        ▼
+n8n PATCH /emails/{id} { "status": "archived" }
+        │
+        ▼
 Go API:
-    ├─ Update HSET job:{id} status = "interested" | "skipped" | "applied"
-    ├─ Move ID to Set jobs:status:{status}
-    └─ Remove from ZSet jobs:all (if skipped)
+    ├─ HSET email:{id} status "archived"
+    ├─ SREM emails:unread {id}
+    └─ SADD emails:status:archived {id}
 ```
 
 ---
@@ -117,21 +106,20 @@ Go API:
 ## Component Responsibilities
 
 ### n8n (Orchestration)
-- Cron scheduling for job board polling
-- HTTP calls to external job APIs
-- Sending Telegram messages
-- Listening for Telegram button callbacks
-- Routing webhook events to Go API
+- Watching Gmail inbox for new emails
+- Sending Telegram messages with inline buttons
+- Listening for Telegram replies and button callbacks
+- Sending Gmail replies on your behalf
+- Routing all webhook events to the Go API
 
 ### Go API — `bot/` (Business Logic)
-- Deduplication logic
+- Receiving and storing incoming emails from n8n
+- Managing email status transitions
 - Redis read/write operations
-- Claude API integration for scoring
-- Job status management
 - Webhook receiver for n8n events
 
 ### Redis (State)
-- Single source of truth for all job data
+- Single source of truth for all email data
 - No SQL database needed
 - See [schemas/](../schemas/) for full key design
 
@@ -141,26 +129,26 @@ Go API:
 
 Workflow JSON exports live in [`workflows/`](../workflows/). Import them into n8n via **⋯ → Import from file**.
 
-### Workflow 1 — Fetch Jobs (`workflows/fetch-jobs.json`)
+### Workflow 1 — Watch Gmail (`workflows/watch-gmail.json`)
 ```
-[Cron: every hour]
-    → [HTTP Request: job board API]
-    → [Function: normalize job object]
-    → [HTTP Request: POST /jobs to Go API]
-```
-
-### Workflow 2 — Notify High Score (`workflows/score-notify.json`)
-```
-[Webhook: /n8n/notify]        ← triggered by Go API
-    → [Telegram: send message with inline buttons]
+[Gmail Trigger: new email]
+    → [Function: extract from, subject, body, thread_id]
+    → [HTTP Request: POST /emails → Go API]
 ```
 
-### Workflow 3 — Handle Reply (`workflows/telegram-reply.json`)
+### Workflow 2 — Notify via Telegram (`workflows/notify-telegram.json`)
 ```
-[Telegram Trigger: button callback]
-    → [Function: extract job_id + action]
-    → [HTTP Request: PATCH /jobs/:id to Go API]
-    → [Telegram: confirm message]
+[Webhook: /webhook/notify]    ← triggered by Go API
+    → [Telegram: send email summary + inline buttons]
+```
+
+### Workflow 3 — Handle Reply (`workflows/handle-reply.json`)
+```
+[Telegram Trigger: message or callback_query]
+    → [Function: extract email_id, action, reply text]
+    → [HTTP Request: PATCH /emails/:id → Go API]
+    → [Gmail: send reply on original thread]      ← only if action = "reply"
+    → [Telegram: send confirmation message]
 ```
 
 ---
@@ -168,7 +156,8 @@ Workflow JSON exports live in [`workflows/`](../workflows/). Import them into n8
 ## Security Considerations
 
 - Go API is **not publicly exposed** — only accessible within Railway's private network
-- n8n communicates with Go API via private Railway internal URL
+- n8n communicates with Go API via Railway's internal URL
 - Only n8n's webhook endpoint is public-facing (via Railway domain)
 - Redis has no public port — internal only
-- All secrets (Claude API key, Telegram token) stored as Railway environment variables
+- Gmail OAuth2 token is stored in n8n's encrypted credentials store
+- All secrets (Telegram token, Gmail credentials) stored as Railway environment variables

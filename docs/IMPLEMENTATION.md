@@ -1,56 +1,49 @@
 # 🚀 Implementation Steps
 
-A phased approach — each phase is independently useful and testable before moving on.
+A phased approach — each phase is independently testable before moving on.
 
 ---
 
 ## Phase 1 — Go API Foundation
 
-**Goal:** Running Go API that can store and retrieve jobs in Redis.
+**Goal:** Running Go API that can store and retrieve emails in Redis.
 
 ### Steps
 
 **1.1 Initialize the project**
 ```bash
-mkdir job-search-bot && cd job-search-bot
+mkdir gmail-telegram-bot && cd gmail-telegram-bot
 mkdir -p bot workflows schemas docs deploy env .github/workflows
 cd bot
-go mod init github.com/yourname/job-search-bot
+go mod init github.com/yourname/gmail-telegram-bot
 go get github.com/redis/go-redis/v9
 go get github.com/google/uuid
 ```
 
-**1.2 Define the Job model** (`bot/models/job.go`)
+**1.2 Define the Email model** (`bot/models/email.go`)
 ```go
-type Job struct {
-    ID           string `json:"id"`
-    Title        string `json:"title"`
-    Company      string `json:"company"`
-    URL          string `json:"url"`
-    Source       string `json:"source"`
-    Location     string `json:"location"`
-    Salary       string `json:"salary"`
-    Description  string `json:"description"`
-    Score        int    `json:"score"`
-    MatchReasons string `json:"match_reasons"`
-    RedFlags     string `json:"red_flags"`
-    Status       string `json:"status"`
-    CreatedAt    int64  `json:"created_at"`
+type Email struct {
+    ID        string `json:"id"`
+    From      string `json:"from"`
+    Subject   string `json:"subject"`
+    Body      string `json:"body"`
+    ThreadID  string `json:"thread_id"`
+    Status    string `json:"status"`
+    CreatedAt int64  `json:"created_at"`
 }
 ```
 
 **1.3 Implement Redis store** (`bot/store/redis.go`)
-- `SaveJob(job Job) error`
-- `GetJob(id string) (Job, error)`
-- `ListJobs(status string) ([]Job, error)`
+- `SaveEmail(email Email) error`
+- `GetEmail(id string) (Email, error)`
+- `ListEmails(status string, limit int) ([]Email, error)`
 - `UpdateStatus(id string, status string) error`
-- `IsDuplicate(urlHash string) bool`
-- `EnqueueForScoring(id string) error`
 
-**1.4 Implement HTTP handlers** (`bot/handlers/jobs.go`)
-- `POST /jobs` — receive job from n8n, dedup, store, enqueue
-- `GET /jobs` — list jobs with optional `?status=` and `?min_score=` filters
-- `PATCH /jobs/:id` — update status
+**1.4 Implement HTTP handlers** (`bot/handlers/emails.go`)
+- `POST /emails` — receive email from n8n, store, trigger notification
+- `GET /emails` — list emails with optional `?status=` filter
+- `GET /emails/:id` — get single email
+- `PATCH /emails/:id` — update status
 - `GET /health` — Railway health check
 
 **1.5 Wire up `bot/main.go`**
@@ -58,119 +51,99 @@ type Job struct {
 - Register routes
 - Start HTTP server on `PORT` env var (default `8080`)
 
-**✅ Test:** `curl -X POST localhost:8080/jobs -d '{"title":"Go Dev","company":"Acme","url":"https://example.com"}'`
+**✅ Test:**
+```bash
+curl -X POST localhost:8080/emails \
+  -H "Content-Type: application/json" \
+  -d '{"from":"test@example.com","subject":"Hello","body":"Test email","thread_id":"abc123"}'
+```
 
 ---
 
-## Phase 2 — AI Scoring
+## Phase 2 — n8n Setup on Railway
 
-**Goal:** Each stored job gets automatically scored by Claude.
-
-### Steps
-
-**2.1 Implement scoring handler** (`bot/handlers/score.go`)
-- Background goroutine that runs `BLPOP jobs:queue`
-- On each pop, calls Claude API with job description
-- Parses response into `score`, `match_reasons`, `red_flags`
-- Updates job hash in Redis
-- Adds to `jobs:all` sorted set
-
-**2.2 Define your scoring prompt**
-```
-Score this job posting 1-10 based on these personal criteria:
-- Primary skills: Go, Redis, REST APIs, Docker
-- Preferred: remote or Berlin-based
-- Minimum salary: €60,000
-- Preferred: startup or scale-up (< 500 employees)
-- Negative: requires > 7 years experience
-
-Job:
-Title: {title}
-Company: {company}
-Location: {location}
-Salary: {salary}
-Description: {description}
-
-Respond ONLY with valid JSON:
-{
-  "score": 8,
-  "match_reasons": ["Go", "remote", "startup"],
-  "red_flags": ["requires 10yr experience"]
-}
-```
-
-**2.3 Add `ANTHROPIC_API_KEY` to environment**
-
-**✅ Test:** Post a job and verify `HGET job:{id} score` is populated in Redis.
-
----
-
-## Phase 3 — n8n Setup on Railway
-
-**Goal:** n8n is running and can reach the Go API internally.
+**Goal:** n8n is running, connected to Gmail, and can reach the Go API internally.
 
 ### Steps
 
-**3.1 Deploy n8n on Railway**
+**2.1 Deploy n8n on Railway**
 - Go to `railway.com/deploy/n8n`
-- Deploy the simple single-instance template
-- Set a persistent volume for SQLite at `/home/node/.n8n`
+- Deploy single-instance template into your project
+- Set a persistent volume at `/home/node/.n8n`
 - Set env vars:
-  - `N8N_ENCRYPTION_KEY` = random 32-char string
+  - `N8N_ENCRYPTION_KEY` = random 32-char string (keep this safe)
   - `N8N_HOST` = your n8n Railway URL
   - `WEBHOOK_URL` = `https://your-n8n.up.railway.app`
+  - `GO_API_URL` = `http://go-api.railway.internal:8080`
 
-**3.2 Connect n8n to your Go API**
-- In n8n, the Go API is reachable at Railway's internal URL
-- Set `GO_API_URL` env var in n8n: `http://go-api.railway.internal:8080`
+**2.2 Connect Gmail to n8n**
+- In n8n → Credentials → New → Google OAuth2
+- Follow OAuth2 flow to authorize Gmail access
+- Credentials are encrypted and stored in n8n's SQLite volume
 
-**3.3 Build Workflow 1 — Fetch Jobs**
-- Add a `Cron` node (every hour)
-- Add `HTTP Request` node → Indeed RSS or Adzuna API
-- Add `Function` node to normalize the job object
-- Add `HTTP Request` node → `POST {{$env.GO_API_URL}}/jobs`
-- Export workflow JSON → save to `workflows/fetch-jobs.json`
+**2.3 Build Workflow 1 — Watch Gmail**
+- Add `Gmail Trigger` node → trigger on new email
+- Add `Function` node → extract `from`, `subject`, `body`, `thread_id`
+- Add `HTTP Request` node → `POST {{$env.GO_API_URL}}/emails`
+- Export → save as `workflows/watch-gmail.json`
 
-**✅ Test:** Trigger workflow manually, check Redis for new job keys.
+**✅ Test:** Send yourself a test email, trigger workflow manually, check Redis:
+```bash
+docker compose exec redis redis-cli KEYS "email:*"
+```
 
 ---
 
-## Phase 4 — Telegram Integration
+## Phase 3 — Telegram Notifications
 
-**Goal:** High-scoring jobs arrive in your Telegram.
+**Goal:** New emails arrive in your Telegram.
 
 ### Steps
 
-**4.1 Create a Telegram Bot**
-- Message [@BotFather](https://t.me/BotFather) on Telegram
-- Run `/newbot`, follow prompts
+**3.1 Create a Telegram Bot**
+- Message [@BotFather](https://t.me/BotFather) → `/newbot`
 - Save the bot token
 
-**4.2 Get your Chat ID**
+**3.2 Get your Chat ID**
 - Message your bot once
 - Visit `https://api.telegram.org/bot{TOKEN}/getUpdates`
 - Copy your `chat.id`
 
-**4.3 Add Telegram credentials to n8n**
-- In n8n → Credentials → New → Telegram API
-- Paste bot token
+**3.3 Add Telegram credentials to n8n**
+- n8n → Credentials → New → Telegram API → paste bot token
 
-**4.4 Build Workflow 2 — Notify High Score**
-- Trigger: `Webhook` node (Go API will POST here when score ≥ 7)
-- Action: `Telegram` node → send message with inline keyboard
-- Export workflow JSON → save to `workflows/score-notify.json`
+**3.4 Update Go API to trigger notification**
+- In `POST /emails` handler, after saving to Redis, POST to n8n notify webhook
+- Webhook URL stored in `N8N_NOTIFY_WEBHOOK` env var
 
-**4.5 Update Go API to trigger notification**
-- After scoring, if `score >= 7`, POST to n8n webhook with job data
+**3.5 Build Workflow 2 — Notify via Telegram**
+- Trigger: `Webhook` node at `/webhook/notify`
+- Action: `Telegram` node → send formatted message with inline buttons
+  - Button data format: `reply:{email_id}` and `archive:{email_id}`
+- Export → save as `workflows/notify-telegram.json`
 
-**4.6 Build Workflow 3 — Handle Reply**
-- Trigger: `Telegram Trigger` node (listens for button callbacks)
-- `Function` node: extract `job_id` and `action` from callback data
-- `HTTP Request` node: `PATCH {{$env.GO_API_URL}}/jobs/{{job_id}}`
-- `Telegram` node: send confirmation message
-- Export workflow JSON → save to `workflows/telegram-reply.json`
+**✅ Test:** Send a test email, verify Telegram message arrives with buttons.
 
-**✅ Test:** Trigger a score ≥ 7 job, verify Telegram message arrives, tap a button, verify Redis status updates.
+---
+
+## Phase 4 — Telegram Reply → Gmail
+
+**Goal:** Replying in Telegram sends the reply back via Gmail.
+
+### Steps
+
+**4.1 Build Workflow 3 — Handle Reply**
+- Trigger: `Telegram Trigger` node (listens for messages and callbacks)
+- `Function` node: parse callback data
+  - If `reply:{id}` → wait for next text message as reply content
+  - If `archive:{id}` → call PATCH /emails/:id directly
+- `HTTP Request` node: `GET {{$env.GO_API_URL}}/emails/{{email_id}}` → fetch thread_id
+- `HTTP Request` node: `PATCH {{$env.GO_API_URL}}/emails/{{email_id}}` → update status
+- `Gmail` node: send reply on original thread using `thread_id`
+- `Telegram` node: send confirmation
+- Export → save as `workflows/handle-reply.json`
+
+**✅ Test:** Tap Reply on a Telegram message, type a response, verify it arrives in Gmail thread.
 
 ---
 
@@ -180,44 +153,26 @@ Respond ONLY with valid JSON:
 
 ### Steps
 
-**5.1 Add Railway token to GitHub Secrets**
-- Railway dashboard → Account → Tokens → Create
-- GitHub repo → Settings → Secrets → `RAILWAY_TOKEN`
+**5.1 Add secrets to GitHub**
+- Railway dashboard → Account → Tokens → Create → save as `RAILWAY_TOKEN`
+- Railway service settings → copy Service ID → save as `RAILWAY_SERVICE_ID`
 
-**5.2 Add `RAILWAY_SERVICE_ID` to GitHub Secrets**
-- Found in Railway service settings URL
-
-**5.3 Create `.github/workflows/deploy.yml`**
+**5.2 Create `.github/workflows/deploy.yml`**
 - See [Deployment](../deploy/DEPLOYMENT.md) for the full file
+- Pipeline scoped to `bot/**` path filter
 
-**5.4 Push to main and verify**
-- Check GitHub Actions tab for green builds
+**5.3 Push to main and verify**
+- Check GitHub Actions tab for green build
 - Verify Railway shows new deployment
 
-**✅ Test:** Make a small change, push, watch it deploy automatically.
-
----
-
-## Phase 6 — Add More Job Sources
-
-Once the pipeline is stable, expand sources:
-
-| Source | Method | Notes |
-|---|---|---|
-| Indeed | RSS feed | `indeed.com/rss?q=golang&l=Berlin` |
-| Adzuna | REST API | Free tier, good EU coverage |
-| RemoteOK | JSON API | `remoteok.com/remote-jobs.json` |
-| Arbeitsagentur | REST API | Official German job market |
-| HN Who's Hiring | RSS / scrape | Monthly thread, high quality |
-
-Each source = one additional n8n workflow branch, feeding the same `POST /jobs` endpoint.
+**✅ Test:** Make a small change in `bot/`, push, watch it deploy automatically.
 
 ---
 
 ## Development Tips
 
-- Use `redis-cli monitor` locally to watch all Redis commands in real time
+- Use `docker compose` locally to run the full stack — see [Deployment](../deploy/DEPLOYMENT.md)
+- Use ngrok to expose local n8n for Telegram callbacks during development
 - Test the Go API with `curl` before connecting n8n
-- Use n8n's manual trigger to test workflows without waiting for cron
-- Keep the Claude scoring prompt in an environment variable so you can tune it without redeploying
-- Add a `GET /jobs/stats` endpoint early — useful for debugging
+- Use n8n's manual trigger to test workflows without waiting for real emails
+- `redis-cli monitor` shows all Redis commands in real time — useful for debugging

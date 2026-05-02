@@ -9,7 +9,7 @@ All services are hosted on Railway in a single project.
 ### 1. Create the Project
 
 1. Go to [railway.app](https://railway.app) → New Project
-2. Name it `job-search-bot`
+2. Name it `gmail-telegram-bot`
 
 ### 2. Add Redis
 
@@ -43,11 +43,9 @@ GO_API_URL=http://go-api.railway.internal:8080
 ```env
 PORT=8080
 REDIS_URL=${{Redis.REDIS_URL}}
-ANTHROPIC_API_KEY=<your Claude API key>
 TELEGRAM_BOT_TOKEN=<your Telegram bot token>
 TELEGRAM_CHAT_ID=<your Telegram chat ID>
 N8N_NOTIFY_WEBHOOK=https://<your-n8n>.up.railway.app/webhook/notify
-SCORE_THRESHOLD=7
 ```
 
 ---
@@ -153,11 +151,9 @@ jobs:
 |---|---|---|
 | `PORT` | Yes | HTTP port (Railway sets this automatically) |
 | `REDIS_URL` | Yes | Redis connection string |
-| `ANTHROPIC_API_KEY` | Yes | Claude API key for scoring |
 | `TELEGRAM_BOT_TOKEN` | Yes | Telegram bot token |
 | `TELEGRAM_CHAT_ID` | Yes | Your Telegram user ID |
-| `N8N_NOTIFY_WEBHOOK` | Yes | n8n webhook URL for notifications |
-| `SCORE_THRESHOLD` | No | Minimum score to trigger notification (default: `7`) |
+| `N8N_NOTIFY_WEBHOOK` | Yes | n8n webhook URL for email notifications |
 
 ### n8n
 

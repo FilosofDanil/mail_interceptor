@@ -1,18 +1,17 @@
-# 🔍 Automated Job Search Bot
+# 📬 Gmail Telegram Bot
 
-> A self-hosted job aggregation and notification system that automatically fetches job postings, scores them with AI, and delivers matches directly to Telegram — where you can respond and manage applications without leaving the app.
+> A self-hosted email forwarding bot that watches your Gmail inbox, delivers new emails to Telegram, and lets you reply directly from the chat.
 
 ---
 
 ## Overview
 
-This project automates the entire top-of-funnel job search process:
+This project bridges Gmail and Telegram:
 
-- Periodically scrapes job boards and APIs for new listings
-- Deduplicates and stores them in Redis
-- Scores each job using the Claude AI API based on your personal criteria
-- Sends high-scoring jobs directly to your Telegram
-- Lets you reply in Telegram to update job status or trigger an email response
+- Watches your Gmail inbox for new emails via n8n
+- Forwards each email to you as a Telegram message
+- Lets you reply in Telegram — the reply is sent back as a Gmail response
+- Stores email state in Redis for status tracking
 
 ---
 
@@ -33,15 +32,22 @@ This project automates the entire top-of-funnel job search process:
 ## Quick Summary
 
 ```
-Job Boards ──► n8n (fetch & orchestrate) ──► Go API ──► Redis
-                                                │
-                                          Claude API (score)
-                                                │
-                                          Telegram Bot
-                                                │
-                                       You reply in Telegram
-                                                │
-                                     Go API updates Redis
+Gmail (new email)
+      │
+      ▼
+n8n (watches inbox)
+      │
+      ▼
+Go API (stores email in Redis)
+      │
+      ▼
+Telegram Bot (sends you the email)
+      │
+      ▼
+You reply in Telegram
+      │
+      ▼
+Go API → n8n → Gmail (sends reply)
 ```
 
 ---
@@ -49,7 +55,7 @@ Job Boards ──► n8n (fetch & orchestrate) ──► Go API ──► Redis
 ## Repository Structure
 
 ```
-job-search-bot/
+gmail-telegram-bot/
 ├── README.md
 │
 ├── bot/                          # Go API
@@ -58,24 +64,22 @@ job-search-bot/
 │   ├── go.sum
 │   ├── Dockerfile
 │   ├── handlers/
-│   │   ├── jobs.go
-│   │   ├── score.go
+│   │   ├── emails.go
 │   │   └── webhook.go
 │   ├── store/
 │   │   └── redis.go
 │   └── models/
-│       └── job.go
+│       └── email.go
 │
 ├── workflows/                    # n8n workflow JSON exports
 │   ├── README.md
-│   ├── fetch-jobs.json
-│   ├── score-notify.json
-│   └── telegram-reply.json
+│   ├── watch-gmail.json
+│   ├── notify-telegram.json
+│   └── handle-reply.json
 │
 ├── schemas/                      # Redis key design
 │   ├── README.md
-│   ├── jobs.md
-│   ├── queues.md
+│   ├── emails.md
 │   └── indexes.md
 │
 ├── docs/                         # architecture & guides
